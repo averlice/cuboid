@@ -1,0 +1,22 @@
+[project]
+name = "cuboid"
+version = "0.1.0"
+description = "Over-the-top, overhyped, highly enthusiastic Mastodon AI agent."
+requires-python = ">=3.10"
+dependencies = [
+    "Mastodon.py",
+    "python-dotenv",
+    "google-genai",
+    "openclaw",
+    "pydantic",
+    "requests",
+    "beautifulsoup4",
+    "faster-whisper",
+    "torch",
+    "torchaudio",
+]
+
+# cuboid is a set of runnable scripts, not an importable package.
+# Tell uv not to build/install the project itself -- just resolve its deps.
+[tool.uv]
+package = false

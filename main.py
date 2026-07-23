@@ -9,7 +9,17 @@ from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from mastodon_tools import MastodonTool
 from ai_agent import AIAgent
-from openclaw import OpenClaw
+
+# Optional OpenClaw integration. The published `openclaw` package (2026.3.20)
+# targets an older `cmdop` SDK API (CMDOPClient / cmdop.exceptions) that no
+# longer exists on PyPI, so its import fails against current `cmdop`. It is
+# currently unused by the runtime, so we degrade gracefully instead of crashing.
+try:
+    from openclaw import OpenClaw
+    HAS_OPENCLAW = True
+except ImportError:
+    OpenClaw = None
+    HAS_OPENCLAW = False
 
 # --- LOGGING SETUP ---
 os.makedirs("logs", exist_ok=True)
@@ -57,7 +67,10 @@ def clean_mastodon_html(content, bot_handle=None):
 def get_full_handle(account):
     """Correctly constructs the full user@domain handle for mentions."""
     acct = account['acct']
-    return f"@{acct}" if "@" in acct else f"@{acct}"
+    if "@" in acct:
+        return f"@{acct}"
+    instance_domain = os.getenv("MASTODON_API_BASE_URL", "").replace("https://", "").replace("http://", "").strip('/')
+    return f"@{acct}@{instance_domain}" if instance_domain else f"@{acct}"
 
 def extract_urls_from_text(text):
     """Simple URL extraction from plain text."""
@@ -98,14 +111,20 @@ async def main():
         logger.error(f"Failed to verify credentials: {e}")
 
     # Initial online post
-    online_prompt = "Write a super high-energy, over-the-top 'I am online' post for Mastodon. Talk about being back from somewhere strange."
-    initial_post = ai.decide_action(online_prompt, is_conversational=True)
-    if "AI Error" not in initial_post and "Request Error" not in initial_post:
-        try:
-            mastodon.post_status(initial_post)
-            logger.info(f"Announcement posted: {initial_post}")
-        except Exception as e:
-            logger.error(f"Failed to post announcement: {e}")
+    online_enabled = os.getenv("ONLINE_POST_ENABLED", "true").lower() == "true"
+    if online_enabled:
+        online_prompt = "Write a super high-energy, over-the-top 'I am online' post for Mastodon. Talk about being back from somewhere strange."
+        initial_post = ai.decide_action(online_prompt, is_conversational=True)
+        if initial_post and "AI Error" not in initial_post and "Request Error" not in initial_post and "All AI providers failed" not in initial_post:
+            try:
+                mastodon.post_status(initial_post)
+                logger.info(f"Announcement posted: {initial_post}")
+            except Exception as e:
+                logger.error(f"Failed to post announcement: {e}")
+        else:
+            logger.error(f"Failed to generate startup post: {initial_post}")
+    else:
+        logger.info("Startup announcement post is disabled.")
 
     following_ids = set()
     try:
@@ -196,6 +215,24 @@ async def main():
 
                     if is_admin_cmd:
                         full_cmd_content = (clean_content + " " + audio_transcription).strip()
+                        
+                        # Handle personality commands
+                        if re.match(r'^resetpersonality\b', full_cmd_content, re.IGNORECASE):
+                            ai.personality = ai.default_personality
+                            reply("Successfully reset personality to default! 🧠🔄", visibility)
+                            continue
+                        
+                        pers_match = re.match(r'^personality\s+(.*)', full_cmd_content, re.IGNORECASE)
+                        if pers_match:
+                            ai.personality = pers_match.group(1).strip()
+                            reply(f"Successfully changed personality to:\n\"{ai.personality}\" 🧠✨", visibility)
+                            continue
+                            
+                        if re.match(r'^personality\b', full_cmd_content, re.IGNORECASE):
+                            reply(f"Current personality:\n\"{ai.personality}\" 🧠", visibility)
+                            continue
+
+                        # Other admin commands
                         cmd_match = re.match(r'^(follow|unfollow|block|unblock|post|explore|browse)\s+(.*)', full_cmd_content, re.IGNORECASE)
                         if cmd_match:
                             cmd, args = cmd_match.group(1).lower(), cmd_match.group(2).strip()
@@ -207,16 +244,29 @@ async def main():
                                     summary = browser_tool.format_exploration(res)
                                     analysis = ai.decide_action(f"I explored {url}! Summary:\n{summary}\n\nTell the user about it!", is_conversational=True)
                                     reply(analysis, visibility)
-                                except: reply(f"Ono! Browser error!", visibility)
+                                except Exception as e:
+                                    reply(f"Ono! Browser error: {e}", visibility)
                                 continue
                             if cmd == 'post':
-                                if args.startswith('"') and args.endswith('"'):
+                                if args.lower() == 'about your day':
+                                    day_post = ai.decide_action("Write an over-the-top post about your day.", is_conversational=True)
+                                    if "AI Error" not in day_post and "Request Error" not in day_post and "All AI providers failed" not in day_post:
+                                        try:
+                                            mastodon.post_status(day_post)
+                                            reply(f"Posted about my day: {day_post}", visibility)
+                                        except Exception as e:
+                                            reply(f"Failed to post about my day: {e}", visibility)
+                                    else:
+                                        reply(f"Failed to generate post: {day_post}", visibility)
+                                    continue
+                                elif args.startswith('"') and args.endswith('"'):
                                     post_text = args.strip('"')
                                     try:
                                         mastodon.post_status(post_text)
                                         reply("Posted exactly as requested! 📝✅", visibility)
-                                        continue
-                                    except: continue
+                                    except Exception as e:
+                                        reply(f"Failed to post: {e}", visibility)
+                                    continue
                                 else:
                                     post_links = extract_urls_from_text(args)
                                     link_context = ""
@@ -230,11 +280,14 @@ async def main():
                                     gen_prompt = f"Generate a creative, enthusiastic Mastodon post about: {args}. Stay in character!"
                                     if link_context: gen_prompt += f"\n\nHere is information I found from the links provided:\n{link_context}"
                                     generated_post = ai.decide_action(gen_prompt, is_conversational=True)
-                                    if "AI Error" not in generated_post:
+                                    if "AI Error" not in generated_post and "Request Error" not in generated_post and "All AI providers failed" not in generated_post:
                                         try:
                                             mastodon.post_status(generated_post)
                                             reply(f"Successfully generated and posted! 📝✨", visibility)
-                                        except: pass
+                                        except Exception as e:
+                                            reply(f"Failed to post: {e}", visibility)
+                                    else:
+                                        reply(f"Failed to generate post: {generated_post}", visibility)
                                     continue
                             elif cmd in ['follow', 'unfollow', 'block', 'unblock']:
                                 target_handle = args.lstrip("@")
@@ -247,8 +300,12 @@ async def main():
                                         elif cmd == 'block': mastodon.block_user(tid)
                                         elif cmd == 'unblock': mastodon.unblock_user(tid)
                                         reply(f"Successfully {cmd}ed @{target_handle}!", visibility)
-                                        continue
-                                    except: continue
+                                    except Exception as e:
+                                        reply(f"Failed to {cmd} @{target_handle}: {e}", visibility)
+                                    continue
+                                else:
+                                    reply(f"Could not find account matching @{target_handle}!", visibility)
+                                    continue
 
                     history = []
                     try:
