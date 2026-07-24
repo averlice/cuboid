@@ -19,7 +19,7 @@ class AIAgent:
         # Cloudflare (Primary)
         self.cf_account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
         self.cf_api_token = os.getenv("CLOUDFLARE_API_TOKEN")
-        self.cf_model = os.getenv("CF_AI_MODEL", "@cf/google/gemma-3-12b-it")
+        self.cf_model = os.getenv("CF_AI_MODEL", "@cf/meta/llama-3.1-8b-instruct")
         self.cf_url = f"https://api.cloudflare.com/client/v4/accounts/{self.cf_account_id}/ai/run/"
         
         # Gemini (Fallback)
@@ -100,9 +100,26 @@ class AIAgent:
             messages.append({"role": "system", "content": "Return ONLY the COMMAND string."})
         messages.append({"role": "user", "content": final_prompt})
         try:
-            resp = requests.post(self.cf_url + self.cf_model, headers=headers, json={"messages": messages, "max_tokens": self.max_tokens}, timeout=10)
+            resp = requests.post(self.cf_url + self.cf_model, headers=headers, json={"messages": messages, "max_tokens": self.max_tokens}, timeout=(10, 90))
             data = resp.json()
-            return data["result"]["response"] if data.get("success") else f"AI Error: {data.get('errors')}"
+            if not data.get("success"):
+                return f"AI Error: {data.get('errors')}"
+            result = data.get("result") or {}
+            # OpenAI-compatible shape (newer/-external Workers AI models)
+            if "choices" in result:
+                # NOTE: only the final 'content' is the user-facing reply.
+                # 'reasoning_content' is the model's private think-chain and must
+                # NEVER be shown to users (it quotes the system prompt/persona).
+                text = (result["choices"][0].get("message") or {}).get("content") or ""
+                if text.strip():
+                    return text.strip()
+                # No usable reply -> signal failure so decide_action falls back
+                # to Gemini/OpenAI instead of echoing the bot's own persona.
+                return "AI Error: empty Cloudflare response"
+            # Legacy Workers AI shape
+            if "response" in result:
+                return result["response"]
+            return f"AI Error: unexpected response shape: {list(result.keys())}"
         except Exception as e: return f"Request Error: {e}"
 
     def _call_gemini(self, prompt, is_conversational, history):

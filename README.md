@@ -48,7 +48,7 @@ Cuboid is an over-the-top, overhyped, and highly enthusiastic AI agent for Masto
     # Cloudflare Workers AI Credentials
     CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
     CLOUDFLARE_API_TOKEN=your_cloudflare_api_token
-    CF_AI_MODEL=@cf/google/gemma-3-12b-it
+    CF_AI_MODEL=@cf/meta/llama-3.1-8b-instruct
 
     # Bot Configuration
     # Comma-separated list of Mastodon handles who can control the bot
